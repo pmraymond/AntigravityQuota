@@ -23,6 +23,28 @@ struct MenuBarPopoverView: View {
                     installAGYCard
                 }
 
+                if fetcher.needsAGYLogin {
+                    signInCard(
+                        title: "需要授权 Antigravity 账号",
+                        subtitle: "点击后将在浏览器打开官方登录页，授权完成会自动同步额度。",
+                        buttonTitle: "浏览器一键登录",
+                        isSigningIn: fetcher.isSigningInAGY,
+                        onSignIn: { fetcher.signInAGY() },
+                        onCancel: { fetcher.cancelAGYSignIn() }
+                    )
+                }
+
+                if fetcher.needsCodexLogin {
+                    signInCard(
+                        title: "需要授权 Codex 账号",
+                        subtitle: "点击后将在浏览器打开 OpenAI 登录页，授权完成会自动同步额度。",
+                        buttonTitle: "浏览器一键登录",
+                        isSigningIn: fetcher.isSigningInCodex,
+                        onSignIn: { fetcher.signInCodex() },
+                        onCancel: { fetcher.cancelCodexSignIn() }
+                    )
+                }
+
                 if let snapshot = fetcher.snapshot, !snapshot.groups.isEmpty {
                     ForEach(snapshot.groups) { group in
                         groupCard(group)
@@ -31,7 +53,7 @@ struct MenuBarPopoverView: View {
                     summaryCard(summary)
                 } else if fetcher.isLoading {
                     loadingPlaceholder
-                } else if !fetcher.shouldShowAGYInstallCard {
+                } else if !fetcher.shouldShowAGYInstallCard && !fetcher.needsAGYLogin && !fetcher.needsCodexLogin {
                     emptyState
                 }
             }
@@ -227,12 +249,12 @@ struct MenuBarPopoverView: View {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.accentColor)
-                Text("需要安装官方 agy CLI")
+                Text("需要安装 Antigravity 官方组件")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
             }
 
-            Text("查询 Antigravity 额度依赖官方命令行工具 `agy`，安装后会自动复用桌面端登录态。")
+            Text("查询 Antigravity 额度需要先安装官方 `agy` 组件，点击下方按钮即可自动完成，无需打开终端。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -244,16 +266,70 @@ struct MenuBarPopoverView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            Button {
+                fetcher.installAGYCLI()
+            } label: {
+                HStack(spacing: 5) {
+                    if fetcher.isInstallingAGY {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(fetcher.isInstallingAGY ? "正在安装..." : "一键安装组件")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(fetcher.isInstallingAGY)
+        }
+        .padding(11)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.5)
+        )
+    }
+
+    private func signInCard(
+        title: String,
+        subtitle: String,
+        buttonTitle: String,
+        isSigningIn: Bool,
+        onSignIn: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "person.crop.circle.badge.checkmark")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.accentColor)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+            }
+
+            Text(subtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let msg = fetcher.authStatusMessage {
+                Text(msg)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.accentColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: 8) {
-                Button {
-                    fetcher.installAGYCLI()
-                } label: {
+                Button(action: onSignIn) {
                     HStack(spacing: 5) {
-                        if fetcher.isInstallingAGY {
+                        if isSigningIn {
                             ProgressView()
                                 .controlSize(.mini)
                         }
-                        Text(fetcher.isInstallingAGY ? "安装中..." : "一键安装 agy CLI")
+                        Text(isSigningIn ? "等待浏览器授权..." : buttonTitle)
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .padding(.horizontal, 10)
@@ -261,19 +337,13 @@ struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(fetcher.isInstallingAGY)
+                .disabled(isSigningIn)
 
-                Button {
-                    fetcher.copyAGYInstallCommand()
-                } label: {
-                    Text("复制命令")
-                        .font(.system(size: 11.5))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                if isSigningIn {
+                    Button("取消", action: onCancel)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(fetcher.isInstallingAGY)
             }
         }
         .padding(11)
@@ -328,7 +398,7 @@ struct MenuBarPopoverView: View {
                 .foregroundStyle(.secondary)
             Text("暂无额度数据")
                 .font(.system(size: 12.5, weight: .medium))
-            Text("点击右上角刷新，或检查 agy / codex 登录状态")
+            Text("点击右上角刷新按钮以同步最新额度")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }

@@ -12,10 +12,19 @@ final class QuotaFetcher: ObservableObject {
     @Published var snapshot: QuotaSnapshot?
     @Published var isLoading: Bool = false
     @Published var lastError: String?
+
     @Published var isAGYMissing: Bool = false
     @Published var isCodexMissing: Bool = false
+    @Published var needsAGYLogin: Bool = false
+    @Published var needsCodexLogin: Bool = false
+
     @Published var isInstallingAGY: Bool = false
     @Published var installMessage: String?
+
+    @Published var isSigningInAGY: Bool = false
+    @Published var isSigningInCodex: Bool = false
+    @Published var authStatusMessage: String?
+
     @Published var preferences: QuotaPreferences {
         didSet {
             QuotaStore.savePreferences(preferences)
@@ -27,6 +36,8 @@ final class QuotaFetcher: ObservableObject {
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
+    private var activeAGYLoginProcess: Process?
+    private var activeCodexLoginProcess: Process?
 
     var hasAntigravityApp: Bool {
         let home = QuotaStore.realUserHomeDirectory().path
@@ -62,6 +73,8 @@ final class QuotaFetcher: ObservableObject {
 
     deinit {
         timer?.invalidate()
+        activeAGYLoginProcess?.terminate()
+        activeCodexLoginProcess?.terminate()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -91,16 +104,12 @@ final class QuotaFetcher: ObservableObject {
         }
     }
 
-    func copyAGYInstallCommand() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(Self.agyInstallCommand, forType: .string)
-        installMessage = "已复制安装命令，可粘贴到终端执行"
-    }
+    // MARK: - In-App One-Click Install & Browser Login
 
     func installAGYCLI() {
         guard !isInstallingAGY else { return }
         isInstallingAGY = true
-        installMessage = "正在下载并安装官方 agy CLI..."
+        installMessage = "正在下载并安装官方 Antigravity 组件..."
 
         Task { [weak self] in
             guard let self else { return }
@@ -109,7 +118,7 @@ final class QuotaFetcher: ObservableObject {
                 self.isInstallingAGY = false
                 switch result {
                 case .success:
-                    self.installMessage = "agy CLI 安装成功，正在同步额度..."
+                    self.installMessage = "安装完成，正在同步额度..."
                     self.isAGYMissing = false
                     self.refresh()
                 case .failure(let err):
@@ -118,6 +127,118 @@ final class QuotaFetcher: ObservableObject {
             }
         }
     }
+
+    func signInAGY() {
+        guard !isSigningInAGY else { return }
+        guard let binaryPath = Self.resolveAGYBinary() else {
+            isAGYMissing = true
+            return
+        }
+
+        isSigningInAGY = true
+        authStatusMessage = "正在打开浏览器，请在网页中完成 Google 账号授权..."
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binaryPath)
+        process.arguments = ["login"]
+        process.environment = Self.buildCLIEnvironment()
+        process.standardInput = FileHandle.nullDevice
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        activeAGYLoginProcess = process
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome: Result<Void, FetchError> = Self.runBrowserLoginProcess(
+                process: process,
+                outPipe: outPipe,
+                errPipe: errPipe,
+                timeoutSeconds: 180
+            )
+            await MainActor.run {
+                guard let self else { return }
+                self.activeAGYLoginProcess = nil
+                let wasCancelled = !self.isSigningInAGY
+                self.isSigningInAGY = false
+                if wasCancelled { return }
+
+                switch outcome {
+                case .success:
+                    self.needsAGYLogin = false
+                    self.authStatusMessage = nil
+                    self.refresh()
+                case .failure(let err):
+                    self.authStatusMessage = "登录未完成：\(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func cancelAGYSignIn() {
+        isSigningInAGY = false
+        activeAGYLoginProcess?.terminate()
+        activeAGYLoginProcess = nil
+        authStatusMessage = nil
+    }
+
+    func signInCodex() {
+        guard !isSigningInCodex else { return }
+        guard let binaryPath = Self.resolveCodexBinary() else {
+            isCodexMissing = true
+            return
+        }
+
+        isSigningInCodex = true
+        authStatusMessage = "正在打开浏览器，请在网页中完成 OpenAI 账号授权..."
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binaryPath)
+        process.arguments = ["login"]
+        process.environment = Self.buildCLIEnvironment()
+        process.standardInput = FileHandle.nullDevice
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        activeCodexLoginProcess = process
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome: Result<Void, FetchError> = Self.runBrowserLoginProcess(
+                process: process,
+                outPipe: outPipe,
+                errPipe: errPipe,
+                timeoutSeconds: 180
+            )
+            await MainActor.run {
+                guard let self else { return }
+                self.activeCodexLoginProcess = nil
+                let wasCancelled = !self.isSigningInCodex
+                self.isSigningInCodex = false
+                if wasCancelled { return }
+
+                switch outcome {
+                case .success:
+                    self.needsCodexLogin = false
+                    self.authStatusMessage = nil
+                    self.refresh()
+                case .failure(let err):
+                    self.authStatusMessage = "Codex 登录未完成：\(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func cancelCodexSignIn() {
+        isSigningInCodex = false
+        activeCodexLoginProcess?.terminate()
+        activeCodexLoginProcess = nil
+        authStatusMessage = nil
+    }
+
+    // MARK: - Refresh Orchestration
 
     func refresh() {
         guard !isLoading else { return }
@@ -145,13 +266,20 @@ final class QuotaFetcher: ObservableObject {
                 switch agy {
                 case .success(let (groups, summary)):
                     self.isAGYMissing = false
+                    self.needsAGYLogin = false
                     self.installMessage = nil
                     mergedGroups.append(contentsOf: groups)
                     fallbackSummary = summary
                 case .failure(.cliNotFound):
                     self.isAGYMissing = true
+                    self.needsAGYLogin = false
+                case .failure(.authRequired):
+                    self.isAGYMissing = false
+                    self.needsAGYLogin = true
+                    mergedGroups.append(contentsOf: previousGroups.filter { $0.resolvedProvider == .antigravity })
                 case .failure(let err):
                     self.isAGYMissing = false
+                    self.needsAGYLogin = false
                     runtimeErrors.append("Antigravity: \(err.localizedDescription)")
                     mergedGroups.append(contentsOf: previousGroups.filter { $0.resolvedProvider == .antigravity })
                 }
@@ -159,11 +287,18 @@ final class QuotaFetcher: ObservableObject {
                 switch codex {
                 case .success(let groups):
                     self.isCodexMissing = false
+                    self.needsCodexLogin = false
                     mergedGroups.append(contentsOf: groups)
                 case .failure(.cliNotFound):
                     self.isCodexMissing = true
+                    self.needsCodexLogin = false
+                case .failure(.authRequired):
+                    self.isCodexMissing = false
+                    self.needsCodexLogin = true
+                    mergedGroups.append(contentsOf: previousGroups.filter { $0.resolvedProvider == .codex })
                 case .failure(let err):
                     self.isCodexMissing = false
+                    self.needsCodexLogin = false
                     runtimeErrors.append("Codex: \(err.localizedDescription)")
                     mergedGroups.append(contentsOf: previousGroups.filter { $0.resolvedProvider == .codex })
                 }
@@ -185,8 +320,10 @@ final class QuotaFetcher: ObservableObject {
                     let emptyMsg: String
                     if let combinedError {
                         emptyMsg = combinedError
+                    } else if self.needsAGYLogin || self.needsCodexLogin {
+                        emptyMsg = "请点击顶部菜单栏 QuotaPulse 完成浏览器登录"
                     } else if self.isAGYMissing && self.isCodexMissing {
-                        emptyMsg = "未检测到 agy 或 codex CLI，请点击菜单栏 QuotaPulse 进行安装配置"
+                        emptyMsg = "请点击顶部菜单栏 QuotaPulse 一键完成初始化"
                     } else {
                         emptyMsg = "暂无可用额度数据"
                     }
@@ -273,6 +410,7 @@ final class QuotaFetcher: ObservableObject {
 
     enum FetchError: LocalizedError {
         case cliNotFound(String)
+        case authRequired
         case executionFailed(String)
         case invalidJSON(String)
 
@@ -280,12 +418,59 @@ final class QuotaFetcher: ObservableObject {
             switch self {
             case .cliNotFound(let hint):
                 return hint
+            case .authRequired:
+                return "需要重新登录授权"
             case .executionFailed(let msg):
-                return msg.isEmpty ? "CLI 执行失败" : msg
+                return msg.isEmpty ? "查询失败" : msg
             case .invalidJSON(let msg):
-                return "解析额度 JSON 失败：\(msg)"
+                return "解析额度数据失败：\(msg)"
             }
         }
+    }
+
+    // MARK: - Browser Login Runner
+
+    nonisolated private static func runBrowserLoginProcess(
+        process: Process,
+        outPipe: Pipe,
+        errPipe: Pipe,
+        timeoutSeconds: Double
+    ) -> Result<Void, FetchError> {
+        do {
+            try process.run()
+        } catch {
+            return .failure(.executionFailed(error.localizedDescription))
+        }
+
+        let group = DispatchGroup()
+        var stdoutData = Data()
+        var stderrData = Data()
+
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            stderrData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        if group.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            process.terminate()
+            return .failure(.executionFailed("登录超时，请重试"))
+        }
+
+        process.waitUntilExit()
+        if process.terminationStatus == 0 {
+            return .success(())
+        }
+
+        let errStr = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let outStr = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let detail = !errStr.isEmpty ? errStr : (!outStr.isEmpty ? outStr : "退出码 \(process.terminationStatus)")
+        return .failure(.executionFailed(detail))
     }
 
     // MARK: - One-Click Official agy CLI Installer
@@ -325,7 +510,7 @@ final class QuotaFetcher: ObservableObject {
 
             if group.wait(timeout: .now() + 120) == .timedOut {
                 process.terminate()
-                return .failure(.executionFailed("下载安装超时，建议复制命令到终端执行"))
+                return .failure(.executionFailed("下载安装超时，请检查网络后重试"))
             }
 
             process.waitUntilExit()
@@ -334,7 +519,7 @@ final class QuotaFetcher: ObservableObject {
             }
             let err = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let out = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let msg = !err.isEmpty ? err : (!out.isEmpty ? out : "安装脚本退出码 \(process.terminationStatus)")
+            let msg = !err.isEmpty ? err : (!out.isEmpty ? out : "安装失败（退出码 \(process.terminationStatus)）")
             return .failure(.executionFailed(msg))
         }.value
     }
@@ -395,7 +580,6 @@ final class QuotaFetcher: ObservableObject {
         ) else {
             return nil
         }
-        // Prefer newest version directory first
         for dir in versions.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
             let candidate = dir.appendingPathComponent("bin/\(binaryName)").path
             if FileManager.default.isExecutableFile(atPath: candidate) {
@@ -429,7 +613,7 @@ final class QuotaFetcher: ObservableObject {
 
     nonisolated private static func runAGYCLISync() -> Result<([QuotaGroup], String?), FetchError> {
         guard let binaryPath = resolveAGYBinary() else {
-            return .failure(.cliNotFound("未找到 agy CLI（请检查 ~/.local/bin/agy）"))
+            return .failure(.cliNotFound("未检测到官方 agy 组件"))
         }
 
         let process = Process()
@@ -479,8 +663,9 @@ final class QuotaFetcher: ObservableObject {
 
         guard process.terminationStatus == 0 else {
             let errMsg = !stderrStr.isEmpty ? stderrStr : stdoutStr
-            if errMsg.lowercased().contains("sign in") {
-                return .failure(.executionFailed("请先在终端运行 agy 登录账号"))
+            let lower = errMsg.lowercased()
+            if lower.contains("sign in") || lower.contains("not authenticated") || lower.contains("unauthenticated") || lower.contains("login") {
+                return .failure(.authRequired)
             }
             return .failure(.executionFailed(errMsg))
         }
@@ -547,7 +732,7 @@ final class QuotaFetcher: ObservableObject {
 
     nonisolated private static func runCodexRPCSync() -> Result<[QuotaGroup], FetchError> {
         guard let binaryPath = resolveCodexBinary() else {
-            return .failure(.cliNotFound("未找到 codex CLI（请安装 ChatGPT App 或 Codex CLI）"))
+            return .failure(.cliNotFound("未检测到 Codex CLI"))
         }
 
         let process = Process()
@@ -602,7 +787,7 @@ final class QuotaFetcher: ObservableObject {
                 "clientInfo": [
                     "name": "quotapulse",
                     "title": "QuotaPulse",
-                    "version": "1.1.1"
+                    "version": "1.1.2"
                 ],
                 "capabilities": [
                     "experimentalApi": false
@@ -611,7 +796,7 @@ final class QuotaFetcher: ObservableObject {
         ]
 
         guard writeJSONLine(initReq) else {
-            return .failure(.executionFailed("无法向 codex app-server 发送初始化请求"))
+            return .failure(.executionFailed("无法连接到 Codex 服务"))
         }
 
         let sema = DispatchSemaphore(value: 0)
@@ -671,7 +856,12 @@ final class QuotaFetcher: ObservableObject {
         do {
             let decoded = try JSONDecoder().decode(CodexRateLimitsRPCResponse.self, from: data)
             if let rpcErr = decoded.error {
-                return .failure(.executionFailed(rpcErr.message ?? "Codex RPC 错误 (\(rpcErr.code ?? -1))"))
+                let msg = rpcErr.message ?? "Codex RPC 错误 (\(rpcErr.code ?? -1))"
+                let lower = msg.lowercased()
+                if lower.contains("login") || lower.contains("sign in") || lower.contains("unauthorized") || lower.contains("unauthenticated") || lower.contains("401") {
+                    return .failure(.authRequired)
+                }
+                return .failure(.executionFailed(msg))
             }
             guard let result = decoded.result else {
                 return .failure(.executionFailed("Codex 返回结果为空"))
