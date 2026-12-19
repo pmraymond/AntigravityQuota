@@ -53,9 +53,10 @@ xcodebuild -project QuotaPulse.xcodeproj \
   -derivedDataPath ./build \
   build
 
-# Package into DMG (optionally pass your own Apple signing identity & Team ID)
-SIGN_IDENTITY="Apple Development: Your Name" \
+# Package into DMG (optionally pass Developer ID signing + Apple Notarization)
+SIGN_IDENTITY="Developer ID Application: Your Name (YOURTEAMID)" \
 DEVELOPMENT_TEAM="YOURTEAMID" \
+NOTARY_PROFILE="your-notary-profile" \
 ./scripts/package_dmg.sh
 ```
 

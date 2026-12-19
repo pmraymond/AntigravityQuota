@@ -9,6 +9,7 @@ VERSION="${VERSION:-1.1.0}"
 DMG_PATH="$DIST_DIR/QuotaPulse-${VERSION}.dmg"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 
 BUILD_ARGS=(
     -project "$PROJECT_DIR/QuotaPulse.xcodeproj"
@@ -57,6 +58,14 @@ if [ "$SIGN_IDENTITY" != "-" ]; then
     echo "==> Signing DMG with $SIGN_IDENTITY..."
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG_PATH"
     codesign --verify --verbose=2 "$DMG_PATH"
+fi
+
+if [ -n "$NOTARY_PROFILE" ]; then
+    echo "==> Submitting DMG for Apple Notarization ($NOTARY_PROFILE)..."
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+    echo "==> Stapling notarization ticket..."
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
 fi
 
 rm -rf "$STAGING_DIR"
