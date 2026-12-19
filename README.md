@@ -37,8 +37,11 @@ Native macOS Menu Bar app & Desktop Widget (**SwiftUI + WidgetKit**) for monitor
 
 ## Install / 安装方式
 
-### Option 1: Download Release DMG
-Download `QuotaPulse-1.1.0.dmg` from [Releases](https://github.com/pmraymond/AntigravityQuota/releases), drag `QuotaPulse.app` into `Applications`, launch it once, then right-click your macOS Desktop → **Edit Widgets** → search **QuotaPulse**.
+### Option 1: Download Release DMG (Apple Silicon)
+Download `QuotaPulse-1.1.1.dmg` from [Releases](https://github.com/pmraymond/AntigravityQuota/releases) (signed with Developer ID & Apple Notarized), drag `QuotaPulse.app` into `Applications`, launch it once, then right-click your macOS Desktop → **Edit Widgets** → search **QuotaPulse**.
+
+- Automatically detects `agy` and `codex` across standard paths, `ChatGPT.app`, `nvm`, `volta`, `pnpm`, and your login shell `PATH`.
+- If `agy` CLI is not installed yet, click the built-in **一键安装 agy CLI** button directly in the menu bar popover.
 
 ### Option 2: Build from Source / 从源码编译
 

@@ -12,6 +12,10 @@ final class QuotaFetcher: ObservableObject {
     @Published var snapshot: QuotaSnapshot?
     @Published var isLoading: Bool = false
     @Published var lastError: String?
+    @Published var isAGYMissing: Bool = false
+    @Published var isCodexMissing: Bool = false
+    @Published var isInstallingAGY: Bool = false
+    @Published var installMessage: String?
     @Published var preferences: QuotaPreferences {
         didSet {
             QuotaStore.savePreferences(preferences)
@@ -23,6 +27,18 @@ final class QuotaFetcher: ObservableObject {
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
+
+    var hasAntigravityApp: Bool {
+        let home = QuotaStore.realUserHomeDirectory().path
+        return FileManager.default.fileExists(atPath: "/Applications/Antigravity.app")
+            || FileManager.default.fileExists(atPath: "\(home)/Applications/Antigravity.app")
+    }
+
+    var shouldShowAGYInstallCard: Bool {
+        isAGYMissing && (hasAntigravityApp || isCodexMissing)
+    }
+
+    static let agyInstallCommand = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 
     private init() {
         self.preferences = QuotaStore.loadPreferences()
@@ -75,6 +91,34 @@ final class QuotaFetcher: ObservableObject {
         }
     }
 
+    func copyAGYInstallCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.agyInstallCommand, forType: .string)
+        installMessage = "已复制安装命令，可粘贴到终端执行"
+    }
+
+    func installAGYCLI() {
+        guard !isInstallingAGY else { return }
+        isInstallingAGY = true
+        installMessage = "正在下载并安装官方 agy CLI..."
+
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await Self.runAGYInstaller()
+            await MainActor.run {
+                self.isInstallingAGY = false
+                switch result {
+                case .success:
+                    self.installMessage = "agy CLI 安装成功，正在同步额度..."
+                    self.isAGYMissing = false
+                    self.refresh()
+                case .failure(let err):
+                    self.installMessage = "安装失败：\(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
     func refresh() {
         guard !isLoading else { return }
         isLoading = true
@@ -95,27 +139,36 @@ final class QuotaFetcher: ObservableObject {
                 self.isLoading = false
 
                 var mergedGroups: [QuotaGroup] = []
-                var errors: [String] = []
+                var runtimeErrors: [String] = []
                 var fallbackSummary: String?
 
                 switch agy {
                 case .success(let (groups, summary)):
+                    self.isAGYMissing = false
+                    self.installMessage = nil
                     mergedGroups.append(contentsOf: groups)
                     fallbackSummary = summary
+                case .failure(.cliNotFound):
+                    self.isAGYMissing = true
                 case .failure(let err):
-                    errors.append("Antigravity: \(err.localizedDescription)")
+                    self.isAGYMissing = false
+                    runtimeErrors.append("Antigravity: \(err.localizedDescription)")
                     mergedGroups.append(contentsOf: previousGroups.filter { $0.resolvedProvider == .antigravity })
                 }
 
                 switch codex {
                 case .success(let groups):
+                    self.isCodexMissing = false
                     mergedGroups.append(contentsOf: groups)
+                case .failure(.cliNotFound):
+                    self.isCodexMissing = true
                 case .failure(let err):
-                    errors.append("Codex: \(err.localizedDescription)")
+                    self.isCodexMissing = false
+                    runtimeErrors.append("Codex: \(err.localizedDescription)")
                     mergedGroups.append(contentsOf: previousGroups.filter { $0.resolvedProvider == .codex })
                 }
 
-                let combinedError = errors.isEmpty ? nil : errors.joined(separator: "\n")
+                let combinedError = runtimeErrors.isEmpty ? nil : runtimeErrors.joined(separator: "\n")
                 self.lastError = combinedError
 
                 if !mergedGroups.isEmpty || fallbackSummary != nil {
@@ -128,12 +181,20 @@ final class QuotaFetcher: ObservableObject {
                     self.snapshot = newSnapshot
                     QuotaStore.saveSnapshot(newSnapshot)
                     WidgetCenter.shared.reloadAllTimelines()
-                } else if self.snapshot == nil {
+                } else {
+                    let emptyMsg: String
+                    if let combinedError {
+                        emptyMsg = combinedError
+                    } else if self.isAGYMissing && self.isCodexMissing {
+                        emptyMsg = "未检测到 agy 或 codex CLI，请点击菜单栏 QuotaPulse 进行安装配置"
+                    } else {
+                        emptyMsg = "暂无可用额度数据"
+                    }
                     let errorSnapshot = QuotaSnapshot(
                         updatedAt: Date(),
                         groups: [],
                         summaryText: nil,
-                        errorMessage: combinedError
+                        errorMessage: emptyMsg
                     )
                     self.snapshot = errorSnapshot
                     QuotaStore.saveSnapshot(errorSnapshot)
@@ -227,6 +288,123 @@ final class QuotaFetcher: ObservableObject {
         }
     }
 
+    // MARK: - One-Click Official agy CLI Installer
+
+    nonisolated private static func runAGYInstaller() async -> Result<Void, FetchError> {
+        await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = ["-c", agyInstallCommand]
+            process.environment = buildCLIEnvironment()
+
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardOutput = outPipe
+            process.standardError = errPipe
+
+            do {
+                try process.run()
+            } catch {
+                return .failure(.executionFailed(error.localizedDescription))
+            }
+
+            let group = DispatchGroup()
+            var stderrData = Data()
+            var stdoutData = Data()
+
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                stderrData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+
+            if group.wait(timeout: .now() + 120) == .timedOut {
+                process.terminate()
+                return .failure(.executionFailed("下载安装超时，建议复制命令到终端执行"))
+            }
+
+            process.waitUntilExit()
+            if process.terminationStatus == 0 && resolveAGYBinary() != nil {
+                return .success(())
+            }
+            let err = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let out = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let msg = !err.isEmpty ? err : (!out.isEmpty ? out : "安装脚本退出码 \(process.terminationStatus)")
+            return .failure(.executionFailed(msg))
+        }.value
+    }
+
+    // MARK: - Smart Binary Discovery (Static + nvm/volta/pnpm + Login Shell Fallback)
+
+    nonisolated private static func resolveViaLoginShell(command: String) -> String? {
+        for shell in ["/bin/zsh", "/bin/bash"] where FileManager.default.isExecutableFile(atPath: shell) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: shell)
+            process.arguments = ["-lc", "command -v \(command)"]
+            process.environment = buildCLIEnvironment()
+
+            let outPipe = Pipe()
+            process.standardOutput = outPipe
+            process.standardError = Pipe()
+
+            do {
+                try process.run()
+            } catch {
+                continue
+            }
+
+            let sema = DispatchSemaphore(value: 0)
+            var outData = Data()
+            DispatchQueue.global(qos: .utility).async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                sema.signal()
+            }
+
+            if sema.wait(timeout: .now() + 4) == .timedOut {
+                process.terminate()
+                continue
+            }
+            process.waitUntilExit()
+
+            if process.terminationStatus == 0,
+               let raw = String(data: outData, encoding: .utf8) {
+                let candidate = raw
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .last(where: { $0.hasPrefix("/") })
+                if let candidate, FileManager.default.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func findInNVM(binaryName: String) -> String? {
+        let home = QuotaStore.realUserHomeDirectory().path
+        let nvmVersionsDir = URL(fileURLWithPath: "\(home)/.nvm/versions/node", isDirectory: true)
+        guard let versions = try? FileManager.default.contentsOfDirectory(
+            at: nvmVersionsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        // Prefer newest version directory first
+        for dir in versions.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+            let candidate = dir.appendingPathComponent("bin/\(binaryName)").path
+            if FileManager.default.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     // MARK: - Antigravity CLI Execution
 
     nonisolated private static func resolveAGYBinary() -> String? {
@@ -234,9 +412,13 @@ final class QuotaFetcher: ObservableObject {
         let candidates = [
             "\(home)/.local/bin/agy",
             "/opt/homebrew/bin/agy",
-            "/usr/local/bin/agy"
+            "/usr/local/bin/agy",
+            "\(home)/.bun/bin/agy"
         ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            return found
+        }
+        return resolveViaLoginShell(command: "agy")
     }
 
     nonisolated private static func fetchAGYFromCLI() async -> Result<([QuotaGroup], String?), FetchError> {
@@ -339,12 +521,22 @@ final class QuotaFetcher: ObservableObject {
             "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
             "\(home)/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
             "/Applications/Codex.app/Contents/Resources/codex",
+            "\(home)/Applications/Codex.app/Contents/Resources/codex",
             "\(home)/.local/bin/codex",
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex",
-            "\(home)/.bun/bin/codex"
+            "\(home)/.bun/bin/codex",
+            "\(home)/.volta/bin/codex",
+            "\(home)/.local/share/pnpm/codex",
+            "\(home)/.npm-global/bin/codex"
         ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            return found
+        }
+        if let nvmFound = findInNVM(binaryName: "codex") {
+            return nvmFound
+        }
+        return resolveViaLoginShell(command: "codex")
     }
 
     nonisolated private static func fetchCodexFromCLI() async -> Result<[QuotaGroup], FetchError> {
@@ -383,7 +575,6 @@ final class QuotaFetcher: ObservableObject {
             }
         }
 
-        // Drain stderr asynchronously so pipe buffer never blocks
         DispatchQueue.global(qos: .utility).async {
             _ = errPipe.fileHandleForReading.readDataToEndOfFile()
         }
@@ -411,7 +602,7 @@ final class QuotaFetcher: ObservableObject {
                 "clientInfo": [
                     "name": "quotapulse",
                     "title": "QuotaPulse",
-                    "version": "1.1.0"
+                    "version": "1.1.1"
                 ],
                 "capabilities": [
                     "experimentalApi": false
@@ -488,7 +679,6 @@ final class QuotaFetcher: ObservableObject {
 
             var entries: [(String, CodexRateLimitEntry)] = []
             if let byId = result.rateLimitsByLimitId, !byId.isEmpty {
-                // Ensure main "codex" entry comes first
                 let sortedKeys = byId.keys.sorted { lhs, rhs in
                     if lhs == "codex" { return true }
                     if rhs == "codex" { return false }
@@ -601,7 +791,7 @@ final class QuotaFetcher: ObservableObject {
         let home = QuotaStore.realUserHomeDirectory().path
         env["HOME"] = home
         let existingPath = env["PATH"] ?? "/usr/bin:/bin"
-        env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(home)/.bun/bin:\(existingPath)"
+        env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(home)/.bun/bin:\(home)/.volta/bin:\(home)/.local/share/pnpm:\(existingPath)"
         return env
     }
 

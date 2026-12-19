@@ -19,6 +19,10 @@ struct MenuBarPopoverView: View {
                     errorBanner(error)
                 }
 
+                if fetcher.shouldShowAGYInstallCard {
+                    installAGYCard
+                }
+
                 if let snapshot = fetcher.snapshot, !snapshot.groups.isEmpty {
                     ForEach(snapshot.groups) { group in
                         groupCard(group)
@@ -27,7 +31,7 @@ struct MenuBarPopoverView: View {
                     summaryCard(summary)
                 } else if fetcher.isLoading {
                     loadingPlaceholder
-                } else {
+                } else if !fetcher.shouldShowAGYInstallCard {
                     emptyState
                 }
             }
@@ -216,6 +220,69 @@ struct MenuBarPopoverView: View {
     }
 
     // MARK: - States
+
+    private var installAGYCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.accentColor)
+                Text("需要安装官方 agy CLI")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+            }
+
+            Text("查询 Antigravity 额度依赖官方命令行工具 `agy`，安装后会自动复用桌面端登录态。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let msg = fetcher.installMessage {
+                Text(msg)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.accentColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    fetcher.installAGYCLI()
+                } label: {
+                    HStack(spacing: 5) {
+                        if fetcher.isInstallingAGY {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                        Text(fetcher.isInstallingAGY ? "安装中..." : "一键安装 agy CLI")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(fetcher.isInstallingAGY)
+
+                Button {
+                    fetcher.copyAGYInstallCommand()
+                } label: {
+                    Text("复制命令")
+                        .font(.system(size: 11.5))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(fetcher.isInstallingAGY)
+            }
+        }
+        .padding(11)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.5)
+        )
+    }
 
     private func errorBanner(_ message: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
