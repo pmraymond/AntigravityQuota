@@ -24,7 +24,7 @@ if [ -n "$DEVELOPMENT_TEAM" ]; then
 fi
 
 if [ "$SIGN_IDENTITY" != "-" ]; then
-    BUILD_ARGS+=("OTHER_CODE_SIGN_FLAGS=--timestamp")
+    BUILD_ARGS+=("OTHER_CODE_SIGN_FLAGS=--timestamp" "CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO")
 fi
 
 echo "==> Building QuotaPulse ($VERSION)..."
