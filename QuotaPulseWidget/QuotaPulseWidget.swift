@@ -1,5 +1,42 @@
+import AppIntents
+import AppKit
 import SwiftUI
 import WidgetKit
+
+// MARK: - Interactive Refresh Intent
+
+struct RefreshQuotaIntent: AppIntent {
+    static var title: LocalizedStringResource = "刷新 QuotaPulse 额度"
+    static var description = IntentDescription("立即同步最新的 Antigravity 与 Codex 额度数据。")
+
+    func perform() async throws -> some IntentResult {
+        let beforeDate = QuotaStore.snapshotModificationDate()
+
+        if let url = URL(string: "quotapulse://refresh") {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            config.addsToRecentItems = false
+            _ = try? await NSWorkspace.shared.open(url, configuration: config)
+        }
+
+        DistributedNotificationCenter.default().postNotificationName(
+            NSNotification.Name("com.raymondlin.QuotaPulse.refreshRequested"),
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+
+        for _ in 0..<15 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if let afterDate = QuotaStore.snapshotModificationDate(),
+               beforeDate == nil || afterDate > beforeDate! {
+                break
+            }
+        }
+
+        return .result()
+    }
+}
 
 // MARK: - Timeline Entry & Provider
 
@@ -86,13 +123,15 @@ struct AntigravityQuotaWidgetView: View {
                 .foregroundStyle(.secondary)
             Text("QuotaPulse")
                 .font(.system(size: 13, weight: .semibold))
-            Text(entry.snapshot.errorMessage ?? "点击此处立即刷新")
+            Text(entry.snapshot.errorMessage ?? "点击下方按钮立即刷新")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
+            WidgetRefreshButton(compact: false)
+                .padding(.top, 2)
         }
-        .padding(12)
+        .padding(14)
     }
 }
 
@@ -102,24 +141,26 @@ private struct SmallQuotaView: View {
     let entry: QuotaEntry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
                 Image(systemName: "gauge.with.dots.needle.67percent")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .widgetAccentable()
                 Text("QuotaPulse")
-                    .font(.system(size: 11.5, weight: .semibold))
-                Spacer()
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
                 Text(entry.snapshot.shortUpdatedClock())
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 9))
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
+                WidgetRefreshButton(compact: true)
             }
 
             Spacer(minLength: 0)
 
-            VStack(spacing: 8) {
+            VStack(spacing: 7) {
                 ForEach(entry.snapshot.groups.prefix(3)) { group in
                     smallGroupRow(group)
                 }
@@ -127,7 +168,7 @@ private struct SmallQuotaView: View {
 
             Spacer(minLength: 0)
         }
-        .padding(2)
+        .padding(12)
     }
 
     private func smallGroupRow(_ group: QuotaGroup) -> some View {
@@ -135,7 +176,7 @@ private struct SmallQuotaView: View {
         let fraction = primary?.clampedFraction ?? 0
         let color = QuotaColor.forFraction(fraction)
 
-        return VStack(alignment: .leading, spacing: 3.5) {
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Circle()
                     .fill(QuotaColor.accentForGroup(group))
@@ -151,11 +192,11 @@ private struct SmallQuotaView: View {
                 Spacer(minLength: 2)
                 if let primary {
                     Text(primary.compactCountdown(now: entry.date))
-                        .font(.system(size: 9))
+                        .font(.system(size: 8.5))
                         .monospacedDigit()
                         .foregroundStyle(.tertiary)
                     Text("\(primary.percentInt)%")
-                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(color)
                         .widgetAccentable()
@@ -185,14 +226,11 @@ private struct MediumQuotaView: View {
                 Text("QuotaPulse")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 9, weight: .medium))
-                    Text("\(entry.snapshot.shortUpdatedClock()) 更新")
-                        .font(.system(size: 10))
-                        .monospacedDigit()
-                }
-                .foregroundStyle(.secondary)
+                Text("\(entry.snapshot.shortUpdatedClock()) 更新")
+                    .font(.system(size: 10))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                WidgetRefreshButton(compact: false)
             }
 
             HStack(spacing: isThreeColumn ? 8 : 10) {
@@ -201,7 +239,7 @@ private struct MediumQuotaView: View {
                 }
             }
         }
-        .padding(2)
+        .padding(13)
     }
 
     private func mediumGroupColumn(_ group: QuotaGroup, compact: Bool) -> some View {
@@ -211,7 +249,7 @@ private struct MediumQuotaView: View {
         let primaryFraction = primary?.clampedFraction ?? 0
         let primaryColor = QuotaColor.forFraction(primaryFraction)
 
-        return VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+        return VStack(alignment: .leading, spacing: compact ? 5 : 7) {
             HStack(alignment: .center, spacing: 4) {
                 Circle()
                     .fill(QuotaColor.accentForGroup(group))
@@ -231,7 +269,7 @@ private struct MediumQuotaView: View {
 
             Spacer(minLength: 0)
 
-            VStack(spacing: compact ? 6 : 7) {
+            VStack(spacing: compact ? 5.5 : 7) {
                 if let primary {
                     compactBucketBar(
                         label: primary.customShortLabel,
@@ -248,7 +286,6 @@ private struct MediumQuotaView: View {
                         compact: compact
                     )
                 } else if let primary {
-                    // Single-bucket card (e.g. Codex weekly-only plan): show used % & reset time cleanly
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text("已用 \(primary.usedPercentInt)%")
@@ -311,57 +348,56 @@ private struct LargeQuotaView: View {
     let entry: QuotaEntry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: "gauge.with.dots.needle.67percent")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .widgetAccentable()
                 Text("QuotaPulse")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text("\(entry.snapshot.shortUpdatedClock()) 更新")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                WidgetRefreshButton(compact: false)
             }
 
-            VStack(spacing: 8) {
+            VStack(spacing: 7) {
                 ForEach(entry.snapshot.groups.prefix(3)) { group in
                     largeGroupCard(group)
                 }
             }
 
             Spacer(minLength: 0)
-
-            HStack {
-                Text("点击卡片立即同步最新额度")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                Text("agy + codex")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
         }
-        .padding(3)
+        .padding(14)
     }
 
     private func largeGroupCard(_ group: QuotaGroup) -> some View {
         let accent = QuotaColor.accentForGroup(group)
-        return VStack(alignment: .leading, spacing: 6) {
+        let badgeText: String = {
+            if group.resolvedProvider == .codex, let plan = group.modelSummary, !plan.isEmpty {
+                return "OpenAI · \(plan)"
+            }
+            return group.resolvedProvider.displayName
+        }()
+
+        return VStack(alignment: .leading, spacing: 5.5) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(accent)
                     .frame(width: 7, height: 7)
                 Text(group.shortName)
                     .font(.system(size: 12.5, weight: .semibold))
-                Text(group.resolvedProvider.displayName)
+                Text(badgeText)
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(accent)
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1)
                     .background(accent.opacity(0.12), in: Capsule())
+                    .lineLimit(1)
                 Spacer()
                 if let primary = group.primaryBucket {
                     Text("\(primary.percentInt)%")
@@ -372,43 +408,38 @@ private struct LargeQuotaView: View {
                 }
             }
 
-            if let models = group.modelSummary, !models.isEmpty {
-                Text(models)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            VStack(spacing: 6) {
+            VStack(spacing: 5.5) {
                 ForEach(group.buckets) { bucket in
                     let color = QuotaColor.forFraction(bucket.clampedFraction)
-                    VStack(alignment: .leading, spacing: 3.5) {
-                        HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4) {
                             Text(bucket.customDisplayLabel)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 10.5, weight: .medium))
                             if group.resolvedProvider == .codex {
                                 Text("已用 \(bucket.usedPercentInt)%")
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(.tertiary)
                             }
-                            Spacer()
+                            Spacer(minLength: 2)
                             if let clock = bucket.formattedResetClock(now: entry.date) {
                                 Text("\(bucket.formattedCountdown(now: entry.date))后 · \(clock)")
-                                    .font(.system(size: 10))
+                                    .font(.system(size: 9.5))
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                             Text("\(bucket.percentInt)%")
-                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(color)
-                                .frame(minWidth: 32, alignment: .trailing)
+                                .frame(minWidth: 30, alignment: .trailing)
                         }
-                        ProgressCapsule(fraction: bucket.clampedFraction, color: color, height: 5.5)
+                        ProgressCapsule(fraction: bucket.clampedFraction, color: color, height: 5)
                     }
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8.5)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(Color.primary.opacity(0.055))
@@ -420,7 +451,42 @@ private struct LargeQuotaView: View {
     }
 }
 
-// MARK: - Reusable Capsule Bar
+// MARK: - Reusable Refresh Button & Capsule Bar
+
+private struct WidgetRefreshButton: View {
+    let compact: Bool
+
+    var body: some View {
+        Button(intent: RefreshQuotaIntent()) {
+            if compact {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .background(Color.primary.opacity(0.10), in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                    )
+            } else {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text("刷新")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.10), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary.opacity(0.88))
+    }
+}
 
 private struct ProgressCapsule: View {
     let fraction: Double
@@ -454,6 +520,7 @@ struct QuotaPulseWidget: Widget {
         .configurationDisplayName("QuotaPulse")
         .description("实时查看 Antigravity（Gemini / Claude）与 OpenAI Codex 的剩余限额。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .contentMarginsDisabled()
     }
 }
 

@@ -35,6 +35,7 @@ final class QuotaFetcher: ObservableObject {
 
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
+    private var widgetRefreshObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
     private var activeAGYLoginProcess: Process?
     private var activeCodexLoginProcess: Process?
@@ -67,6 +68,16 @@ final class QuotaFetcher: ObservableObject {
             }
         }
 
+        widgetRefreshObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.raymondlin.QuotaPulse.refreshRequested"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refresh()
+            }
+        }
+
         restartTimer()
         refresh()
     }
@@ -77,6 +88,9 @@ final class QuotaFetcher: ObservableObject {
         activeCodexLoginProcess?.terminate()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        if let widgetRefreshObserver {
+            DistributedNotificationCenter.default().removeObserver(widgetRefreshObserver)
         }
     }
 

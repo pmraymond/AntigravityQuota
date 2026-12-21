@@ -12,8 +12,7 @@ Native macOS Menu Bar app & Desktop Widget (**SwiftUI + WidgetKit**) for monitor
   - Default display: `Gemini 80% · Claude 92% · Codex 6%`
   - Customizable display modes: Full Names, Dual Platform (`AGY · Codex`), Icon Only, or Single Model; switchable between 5-hour and weekly windows.
 - **Native Desktop Widgets / 原生桌面小组件（WidgetKit）**：
-  - Supports **Small (2×2)**, **Medium (4×2, 3-column)**, and **Large (4×4)** desktop widgets.
-  - Click any desktop widget to trigger an instant refresh (`quotapulse://refresh`).
+  - Supports **Small (2×2)**, **Medium (4×2, 3-column)**, and **Large (4×4)** desktop widgets with a built-in interactive **Refresh** button (`AppIntent`) that updates data without stealing window focus.
 - **Official Local CLI Data Sources / 官方本地 CLI 数据源（零逆向、不存凭据）**：
   - **Antigravity**: Invokes official `agy usage --json`.
   - **Codex**: Invokes official `codex app-server --stdio` (`account/rateLimits/read` JSON-RPC protocol), automatically detecting the `codex` CLI bundled in `ChatGPT.app` or installed locally.
@@ -38,7 +37,7 @@ Native macOS Menu Bar app & Desktop Widget (**SwiftUI + WidgetKit**) for monitor
 ## Install / 安装方式
 
 ### Option 1: Download Release DMG (Apple Silicon)
-Download `QuotaPulse-1.1.2.dmg` from [Releases](https://github.com/pmraymond/AntigravityQuota/releases) (signed with Developer ID & Apple Notarized), drag `QuotaPulse.app` into `Applications`, launch it once, then right-click your macOS Desktop → **Edit Widgets** → search **QuotaPulse**.
+Download `QuotaPulse-1.1.3.dmg` from [Releases](https://github.com/pmraymond/AntigravityQuota/releases) (signed with Developer ID & Apple Notarized), drag `QuotaPulse.app` into `Applications`, launch it once, then right-click your macOS Desktop → **Edit Widgets** → search **QuotaPulse**.
 
 - **Zero Terminal Required**: Automatically detects `agy` and `codex`; if `agy` is missing or needs sign-in, use the built-in **One-Click Install** and **Browser Sign-In** buttons right inside the menu bar popover.
 

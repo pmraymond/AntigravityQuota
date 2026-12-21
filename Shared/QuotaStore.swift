@@ -52,6 +52,13 @@ enum QuotaStore {
         return try? decoder.decode(QuotaSnapshot.self, from: data)
     }
 
+    static func snapshotModificationDate() -> Date? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: snapshotFileURL.path) else {
+            return nil
+        }
+        return attrs[.modificationDate] as? Date
+    }
+
     static func savePreferences(_ prefs: QuotaPreferences) {
         let dir = sharedDirectoryURL
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
